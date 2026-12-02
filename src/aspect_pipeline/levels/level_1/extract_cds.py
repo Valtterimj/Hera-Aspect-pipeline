@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 """
 
-def extract_cds(image: np.ndarray) -> tuple[np.ndarray, list[list[int]]]:
+def extract_cds(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     # Define diagnostic pixel regions
     top = 5  # Five lines at the top
     bottom = 1  # One line at the bottom
@@ -72,7 +72,7 @@ def extract_cds_pixels(hdul: HDUList) -> HDUList:
             height = header.get('NAXIS2')
             slices = header.get('NAXIS3')
 
-            if width == 512 and height == 640:
+            if width == 640 and height == 512:
                 logger.info(f"Channel {channel} images already has correct shape ({width}, {height}).")
                 return hdul
 
