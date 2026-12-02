@@ -26,6 +26,12 @@ Copy scale_ratio into DRACO_SCALE in config.py by hand.
 Usage:
     python spice_geometry.py [AFC.fits DRACO.fits] [--out GEOMETRY_JSON]
     (defaults: AFC_FITS, DRACO_FITS and GEOMETRY_JSON from config.py)
+
+Ground resolution (--ground-res): rough m/px of any number of DRACO images at
+the centre of the body named in each header TARGET (Didymos or Dimorphos),
+range x IFOV with no viewing-angle correction. Written to
+ground_resolution.json next to the images unless --out is given.
+    python spice_geometry.py --ground-res DRACO1.fits DRACO2.fits ... [--out JSON]
 """
 
 from __future__ import annotations
@@ -47,6 +53,12 @@ from config import AFC_FITS, DART_MK, DART_SPICE, DRACO_FITS, GEOMETRY_JSON, HER
 
 MK_ID_RE = re.compile(r"MK_IDENTIFIER\s*=\s*'([^']+)'")
 MK_VERSION_RE = re.compile(r"v(\d+)_(\d{8})_(\d+)")
+# DRACO header TARGET value -> SPICE body name.
+DRACO_TARGETS = {
+    "65803 Didymos": "DIDYMOS",
+    "(65803) Didymos I (Dimorphos)": "DIMORPHOS",
+}
+GROUND_RES_JSON = "ground_resolution.json"  # written next to the images with --ground-res
 
 
 def select_hera_mk(wanted: str) -> Path:
@@ -183,13 +195,96 @@ def pixel_scale(path: Path) -> dict:
             "utc": utc, "et": et, "range_m": range_m, "ifov_rad": ifov, "m_per_px": m_per_px}
 
 
+def target_body(header: fits.Header) -> str:
+    """Map the DRACO header TARGET to a SPICE body name.
+
+    Args:
+        header: Primary header of a DRACO FITS image.
+
+    Returns:
+        "DIDYMOS" or "DIMORPHOS".
+
+    Raises:
+        ValueError: If TARGET is missing or not a known Didymos-system target.
+    """
+    target = str(header.get("TARGET", "")).strip()
+    if target not in DRACO_TARGETS:
+        raise ValueError(f"unrecognised DRACO TARGET={target!r}; known: {list(DRACO_TARGETS)}")
+    return DRACO_TARGETS[target]
+
+
+def ground_resolution(path: Path) -> dict:
+    """Rough ground resolution (m/px) of a DRACO image at the centre of its header target.
+
+    m/px = range(DART -> target centre) x IFOV. No viewing-angle (emission)
+    correction: this is the scale across the line of sight, a rough estimate
+    for sizing features such as boulders.
+
+    Args:
+        path: DRACO FITS image; TARGET, ACQTM_ET and BINNING are read from its header.
+
+    Returns:
+        dict with path, target, instrument, utc, et [s TDB], range_m [m],
+        ifov_rad [rad/px] and m_per_px [m/px].
+
+    Raises:
+        FileNotFoundError: If the image or the DART meta-kernel does not exist.
+        ValueError: If the image is not DRACO, TARGET is unrecognised, or SPK
+            coverage of DART or the target is missing at the epoch.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    header = fits.getheader(path, 0)
+    cam = instrument(header)
+    if cam["mission"] != "DART":
+        raise ValueError(f"{path.name}: ground resolution needs a DRACO image, got {cam['mission']}")
+    body = target_body(header)
+    print(f"{path.name}: {cam['ins_name']} -> {body}")
+    with spice_session(Path(DART_SPICE) / "mk" / DART_MK):
+        et = float(header["ACQTM_ET"])
+        utc = sp.et2utc(et, "ISOC", 3)
+        check_spk_coverage(cam["spacecraft"], et)
+        check_spk_coverage(body, et)
+        ins_id = sp.bodn2c(cam["ins_name"])
+        ifov = float(sp.gdpool(f"INS{ins_id}_IFOV", 0, 1)[0]) * cam["ifov_to_rad"]
+        pos, _lt = sp.spkpos(body, et, "J2000", "LT+S", cam["spacecraft"])
+        range_m = float(np.linalg.norm(pos)) * 1000.0
+    m_per_px = range_m * ifov
+    print(f"  epoch {utc} UTC | range {range_m / 1000:.3f} km | IFOV {ifov * 1e6:.3f} urad/px "
+          f"| {m_per_px:.4f} m/px")
+    return {"path": str(path.resolve()), "target": body, "instrument": cam["ins_name"], "utc": utc,
+            "et": et, "range_m": range_m, "ifov_rad": ifov, "m_per_px": m_per_px}
+
+
 def main(argv: list[str] | None = None) -> None:
     """Command-line entry point."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("fits_files", nargs="*", type=Path, default=[AFC_FITS, DRACO_FITS])
-    ap.add_argument("--out", type=Path, default=GEOMETRY_JSON)
+    ap.add_argument("fits_files", nargs="*", type=Path)
+    ap.add_argument("--out", type=Path, default=None,
+                    help=f"output JSON (default: {GEOMETRY_JSON}; with --ground-res: "
+                         f"{GROUND_RES_JSON} next to the images)")
+    ap.add_argument("--ground-res", action="store_true",
+                    help="rough m/px of each DRACO image at its header TARGET (Didymos or Dimorphos)")
     args = ap.parse_args(argv)
 
+    if args.ground_res:
+        if not args.fits_files:
+            ap.error("--ground-res needs one or more DRACO FITS files")
+        parents = {p.resolve().parent for p in args.fits_files}
+        if args.out is None and len(parents) > 1:
+            ap.error("images are in different directories; give --out")
+        out = args.out or parents.pop() / GROUND_RES_JSON
+        results = [ground_resolution(p) for p in args.fits_files]
+        print(f"\n{'image':40s} {'target':10s} {'range km':>10s} {'m/px':>8s}")
+        for r in results:
+            print(f"{Path(r['path']).name:40s} {r['target']:10s} {r['range_m'] / 1000:10.3f} {r['m_per_px']:8.4f}")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"images": results}, indent=2))
+        print(f"written {out}")
+        return
+
+    args.fits_files = args.fits_files or [AFC_FITS, DRACO_FITS]
+    args.out = args.out or GEOMETRY_JSON
     images = [pixel_scale(p) for p in args.fits_files]
     missions = [img["mission"] for img in images]
     if sorted(missions) != ["DART", "HERA"]:
