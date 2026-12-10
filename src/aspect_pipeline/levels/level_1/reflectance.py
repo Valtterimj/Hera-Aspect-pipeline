@@ -73,7 +73,7 @@ def reflectance_calibration(
     try:
 
         if primary_header.get('MISSPHAS') == 'SIMULATED': # For simulated data
-            au = 1.0
+            au = 1.2623752732606035
             lambertRadianceAt1au = 217.0
             c = lambertRadianceAt1au / au**2
 

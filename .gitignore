@@ -12,7 +12,9 @@ wheels/
 data/
 hera_inst/
 
+#Outputs
 outputs/
+output/
 
 # MACOS
 .DS_STORE
