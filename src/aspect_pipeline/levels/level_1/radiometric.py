@@ -107,14 +107,11 @@ def radiometric_calibration(hdul: HDUList, radiance_file: Path) -> HDUList:
 
             # For simulated and test data use different formula
             if missphase in ('test', 'SIMULATED'):
-                dist_sun = 1
                 if channel == 'Vis':
-                    int_time = 10
+                    int_time = 4.5
                 else:
-                    int_time = 20
-                # coefficient = (1 / response) * (int_time * dist_sun**2)
-                # image /= 0.16
-                new_data_cube[i] = ((image * coefficient / (int_time * dist_sun**2)) / 0.16).astype(np.float64)
+                    int_time = 10
+                new_data_cube[i] = ((image * coefficient) / int_time).astype(np.float64)
             else:
                 new_data_cube[i] = image / coefficient
         

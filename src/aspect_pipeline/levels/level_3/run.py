@@ -14,7 +14,7 @@ from aspect_pipeline.levels.level_3.modules.utilities_spectra import ( normalise
 from aspect_pipeline.levels.level_3.level_3_utilities import ( extract_asteroid, get_composition_header, get_taxonomy_header)
 from aspect_pipeline.levels.level_3.modules.NN_evaluate import evaluate
 from aspect_pipeline.levels.level_3.mgm import fit
-from aspect_pipeline.levels.level_3.modules.BAR_BC_method import calc_spect_params
+from aspect_pipeline.levels.level_3 import spectral_parameters
 from tqdm import tqdm
 
 import os
@@ -274,14 +274,6 @@ def save_analysis_cube(data: Level2Data, filtered: PreparedSpectra, values: np.n
     fits.PrimaryHDU(data=cube, header=header).writeto(fits_file, overwrite=True)
     return fits_file
 
-SPECTRAL_PARAMETER_LAYERS = [
-    ('SLOPE', 'Spectral slope [1/nm]'),
-    ('BIC', 'Band I center [nm]'),
-    ('BID', 'Band I depth [reflectance]'),
-    ('BIW', 'Band I width [nm]'),
-    ('BIAR', 'Band I area [nm]'),
-]
-
 def calculate_spectral_parameters(filtered: PreparedSpectra) -> np.ndarray:
     """Calculate the spectral slope and band I parameters of each spectrum.
 
@@ -289,15 +281,17 @@ def calculate_spectral_parameters(filtered: PreparedSpectra) -> np.ndarray:
         filtered: Filtered spectra.
 
     Returns:
-        Array of shape (n_pixels, 5) with the layers of SPECTRAL_PARAMETER_LAYERS: slope (1/nm),
-        band I center (nm), depth (reflectance), width (nm) and area (nm). NaN where a parameter
-        could not be calculated.
+        Array of shape (n_pixels, 5) with the layers of spectral_parameters.spectral_parameter_layers: slope
+        (reflectance/nm), band I center (nm), depth (reflectance with continuum subtraction, unitless with
+        division), width (nm) and area (reflectance nm with subtraction, nm with division), using the
+        continuum removal method spectral_parameters.CONTINUUM_REMOVAL. NaN where a parameter could not be
+        calculated.
     """
     if 'Vis' not in filtered.channel_bands:
         logger.warning('No Vis channel: the continuum maximum near 680 nm is outside the data, '
                        'slope and band I parameters may be shifted or NaN')
     logger.info(f'Calculating spectral parameters for {len(filtered.spectra)} spectra')
-    return np.column_stack(calc_spect_params(filtered.wavelengths, filtered.spectra, visualise=False))
+    return spectral_parameters.calculate_spectral_parameters(filtered.wavelengths, filtered.spectra).layers()
 
 MGM_CONT_DEGREE = 0 # Degree of the MGM continuum polynomial
 MGM_EPS = 0.01 # MGM convergence limit of the RMS between rounds
@@ -482,7 +476,10 @@ def run_spectral_parameters(data: Level2Data, filtered: PreparedSpectra, cfg: Co
         Paths to the written FITS files.
     """
     values = calculate_spectral_parameters(filtered)
-    header = analysis_header(data, filtered, 'Spectral parameters', '3B', SPECTRAL_PARAMETER_LAYERS)
+    method = spectral_parameters.CONTINUUM_REMOVAL
+    header = analysis_header(data, filtered, 'Spectral parameters', '3B',
+                             spectral_parameters.spectral_parameter_layers(method))
+    header['CONTREM'] = (method, 'Continuum removal method')
     fits_file = save_analysis_cube(data, filtered, values, header, 'spectral_params', cfg.run.output_dir)
     logger.info(f'Spectral parameters saved to: {fits_file}')
     return [fits_file]
